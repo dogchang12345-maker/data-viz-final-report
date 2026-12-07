@@ -29,11 +29,29 @@ valid_years = movies_df["release_year"].dropna()
 min_yr = int(valid_years.min()) if not valid_years.empty else 1920
 max_yr = int(valid_years.max()) if not valid_years.empty else 2017
 
+default_filters = {
+    "filter_year_range": (max(1970, min_yr), max_yr),
+    "filter_genres": [],
+    "filter_months": [],
+    "filter_min_votes": 100,
+    "filter_oscar": "全部電影",
+}
+
+for k, v in default_filters.items():
+    if k not in st.session_state:
+        st.session_state[k] = v.copy() if isinstance(v, list) else v
+
+
+def reset_filters():
+    for k, v in default_filters.items():
+        st.session_state[k] = v.copy() if isinstance(v, list) else v
+
+
 year_range = st.sidebar.slider(
     "上映年份區間",
     min_value=min_yr,
     max_value=max_yr,
-    value=(max(1970, min_yr), max_yr),
+    key="filter_year_range",
 )
 
 all_genres = sorted(
@@ -42,32 +60,32 @@ all_genres = sorted(
 selected_genres = st.sidebar.multiselect(
     "主要電影類型（留空代表全部類型）",
     options=all_genres,
-    default=[],
+    key="filter_genres",
 )
 
 selected_months = st.sidebar.multiselect(
     "上映月份（留空代表 1～12 月全選）",
     options=list(range(1, 13)),
-    default=[],
     format_func=lambda m: f"{m} 月",
+    key="filter_months",
 )
 
 min_votes = st.sidebar.number_input(
     "最低評分人數門檻（vote_count ≥）",
     min_value=0,
     max_value=5000,
-    value=100,
     step=50,
+    key="filter_min_votes",
 )
 
 oscar_filter = st.sidebar.radio(
     "奧斯卡得獎篩選",
     options=["全部電影", "僅看奧斯卡得獎片", "僅看未獲奧斯卡獎"],
-    index=0,
+    key="filter_oscar",
 )
 
-if st.sidebar.button("🔄 重設篩選條件"):
-    st.rerun()
+# 重設篩選條件
+st.sidebar.button("🔄 重設篩選條件", on_click=reset_filters)
 
 
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
@@ -658,33 +676,51 @@ with tab_quadrant:
 with tab_single:
     st.subheader("單部電影檢視")
 
-    movie_choices = filtered_movies["title"].dropna().unique().tolist()
-    if movie_choices:
-        picked_title = st.selectbox(
-            "選擇或搜尋一部電影進行檢視", options=sorted(movie_choices)
+    selectable = filtered_movies.dropna(subset=["title"]).sort_values( # sort_value，排序A到Z，年份由新到舊
+        ["title", "release_year"], ascending=[True, False] # dropna subset=["title"] to avoid NaN titles，把沒電影名稱的電影刪掉
+    )
+    if not selectable.empty:  #先檢查資料是不是空的，空的話直接跳到最後一行else顯示無資料
+        label_map = {
+            r["id"]: ( #以ID當選項，避免同名
+                f"{r['title']} ({int(r['release_year'])})" #讀ID做成字典
+                if pd.notna(r["release_year"]) #檢查有沒有上映年分，notna是指沒有缺失值的意思
+                else str(r["title"]) #沒有的話只寫片名
+            )
+            for _, r in selectable.iterrows()
+        }
+        picked_id = st.selectbox(
+            "選擇或搜尋一部電影進行檢視",
+            options=list(label_map.keys()), #設定選單背後實際代表的值是電影的 id
+            format_func=lambda mid: label_map[mid], #把選項的 id(這裡用mid代表)拿去 label_map 對照表查出對應的『片名 (年份)』顯示在畫面上」。
         )
-        row = filtered_movies[filtered_movies["title"] == picked_title].iloc[0]
 
+        #拿ID去找表格，用iloc取第一筆
+        row = selectable[selectable["id"] == picked_id].iloc[0]
+        # 用m1,m2,m3,m4四個欄位顯示四個指標
+        # .metric，內建排版城卡面樣式
         m1, m2, m3, m4 = st.columns(4)
         m1.metric(
             "上映年份",
             int(row["release_year"]) if pd.notna(row["release_year"]) else "N/A",
-        )
+        ) #把年份轉整數，沒有的話顯示N/A
         m2.metric(
             "平均評分",
             f"{row['vote_average']:.1f}" if pd.notna(row["vote_average"]) else "N/A",
-        )
+        ) #小數點到第一位
         m3.metric(
             "全球票房",
-            f"${row['revenue']:,.0f}"
-            if pd.notna(row["revenue"]) and row["revenue"] > 0
+            f"${row['revenue']:,.0f}" #加上千分位逗號
+            if pd.notna(row["revenue"]) and row["revenue"] > 0 #撿柴資料要大於0
             else "未公開/0",
         )
-        m4.metric("奧斯卡得獎數", f"{int(row['oscar_win_count'])} 座")
+        m4.metric("奧斯卡得獎數", f"{int(row['oscar_win_count'])} 座") #在後面加上單位"座"
 
-        st.write("**主要類型：**", row["all_genres_str"])
+        st.write("**電影類型：**", row["all_genres_str"])
         st.write("**奧斯卡入圍／得獎類別：**", row["oscar_categories"])
-        if pd.notna(row.get("overview")):
-            st.write("**劇情簡介：**", row["overview"])
+        overview = row.get("overview")#取得劇情簡介，沒有的話回傳空值
+        if pd.notna(overview) and str(overview).strip():#第一關 pd.notna(overview) 確認它不是系統空值；第二關 str(overview).strip() 會把文字前後的空白鍵、換行符號都清掉，確認裡面「真的有文字」，而不是只有一串空白鍵。確認有內容才印出簡介，否則顯示 "無資料"。
+            st.write("**劇情簡介：**", overview)
+        else:
+            st.write("**劇情簡介：**", "無資料") #**是粗體
     else:
-        st.info("目前沒有可選擇的電影。")
+        st.info("目前沒有可選擇的電影。") #沒有符合的資料
